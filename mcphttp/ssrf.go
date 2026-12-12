@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"syscall"
@@ -94,17 +95,45 @@ func blockInternalDial(_, address string, _ syscall.RawConn) error {
 	return nil
 }
 
-// mcpTransport is shared by the Streamable HTTP and legacy SSE clients. The
-// proxy is cleared deliberately: with a proxy the dial hook would see the
-// proxy's address, not the MCP endpoint, and could not enforce the guard.
-func mcpTransport(insecure bool) *http.Transport {
+// mcpProxyForTarget permits an operator-configured proxy only for an exact MCP
+// endpoint host:port. Other remote MCP servers keep the direct-dial guard.
+func mcpProxyForTarget(target *url.URL) *url.URL {
+	proxy := strings.TrimSpace(os.Getenv("ARTEX_MCP_PROXY"))
+	if proxy == "" || target == nil {
+		return nil
+	}
+	allowed := false
+	for _, entry := range strings.Split(os.Getenv("ARTEX_MCP_PROXY_TARGETS"), ",") {
+		if strings.EqualFold(strings.TrimSpace(entry), target.Host) {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return nil
+	}
+	u, err := url.Parse(proxy)
+	if err != nil || u.Scheme != "http" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return nil
+	}
+	return u
+}
+
+// mcpTransport is shared by the Streamable HTTP and legacy SSE clients. With
+// no exact operator grant it dials directly, so the dial hook checks the MCP
+// destination. A granted endpoint uses the configured gateway's own ACL.
+func mcpTransport(insecure bool, target *url.URL) *http.Transport {
 	t, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		t = &http.Transport{}
 	} else {
 		t = t.Clone()
 	}
-	t.Proxy = nil
+	if proxy := mcpProxyForTarget(target); proxy != nil {
+		t.Proxy = http.ProxyURL(proxy)
+	} else {
+		t.Proxy = nil
+	}
 	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: blockInternalDial}).DialContext
 	if insecure {
 		tc := &tls.Config{}

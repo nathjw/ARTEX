@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -19,6 +20,28 @@ func TestMain(m *testing.M) {
 		_ = os.Setenv(AllowLocalTargetsEnv, "1")
 	}
 	os.Exit(m.Run())
+}
+
+func TestMCPProxyRequiresExactTargetGrant(t *testing.T) {
+	t.Setenv("ARTEX_MCP_PROXY", "http://10.42.4.2:3128")
+	t.Setenv("ARTEX_MCP_PROXY_TARGETS", "192.168.0.189:4000")
+	for _, tc := range []struct {
+		url  string
+		want bool
+	}{
+		{"http://192.168.0.189:4000/mcp", true},
+		{"http://192.168.0.189:4001/mcp", false},
+		{"http://192.168.0.190:4000/mcp", false},
+		{"http://example.com/mcp", false},
+	} {
+		target, err := url.Parse(tc.url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := mcpProxyForTarget(target) != nil; got != tc.want {
+			t.Errorf("proxy for %s = %v, want %v", tc.url, got, tc.want)
+		}
+	}
 }
 
 func TestLocalMCPTargetBlockedByDefault(t *testing.T) {
