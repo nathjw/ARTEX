@@ -39,6 +39,7 @@ type DockerConfig struct {
 	HostKeysRoot      string                // host path backing KeysRoot, for the refused-roots gate
 	TaskNetPrefix     string                // default artex-task-
 	EgressNet         string                // default egress-net
+	UpstreamHTTPProxy string                // optional upstream for scoped HTTP and HTTPS task traffic
 	// TaskDNS overrides the DNS servers of the egress proxy. The worker does
 	// not resolve names, so it keeps no DNS configuration. Empty keeps
 	// Docker's default (the embedded resolver at 127.0.0.11). On Docker
@@ -1100,6 +1101,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	// that never turns capture on is not recreated. A new capture token (the
 	// panel restarted) recreates a chained proxy, which holds the old one.
 	sh := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
+	sh += "|upstream=" + b.cfg.UpstreamHTTPProxy
 	if tc.capture {
 		sh += "|capture=" + b.cfg.CaptureUpstream + "|" + b.cfg.CaptureNet + "|" + tc.captureToken
 	}
@@ -1182,6 +1184,9 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			fmt.Sprintf("ARTEX_SOCKS_PORT=%d", DefaultSocksPort),
 			"ARTEX_EGRESS_LOG_PATH=/audit/egress.jsonl",
 			"ARTEX_NEVER_CIDRS=" + never,
+		}
+		if b.cfg.UpstreamHTTPProxy != "" {
+			proxyEnv = append(proxyEnv, EnvUpstreamHTTPProxy+"="+b.cfg.UpstreamHTTPProxy)
 		}
 		if tc.capture {
 			proxyEnv = append(proxyEnv,

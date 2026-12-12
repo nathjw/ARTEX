@@ -22,6 +22,8 @@ import (
 // backed by the same EgressPolicy (allowlist + DNS pinning + JSONL audit log).
 type EgressProxy struct {
 	Policy *EgressPolicy
+	// Upstream carries scoped HTTP and HTTPS requests through an operator proxy.
+	Upstream *url.URL
 	// Capture, when set, sends every HTTP request and CONNECT tunnel the policy
 	// allows through the traffic recording proxy instead of dialling the target
 	// (see CaptureChain). SOCKS5 is never chained.
@@ -171,6 +173,17 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "traffic capture upstream unavailable: "+err.Error(), http.StatusBadGateway)
 			return
 		}
+	} else if p.Upstream != nil {
+		if addr, err = p.Policy.Check(r.Context(), host, port, p.proto("https-connect")); err == nil {
+			up, err = connectUpstream(r.Context(), p.Upstream.Host, net.JoinHostPort(host, strconv.Itoa(port)))
+			if err != nil {
+				p.Policy.logDecision(host, port, addr.String(), p.proto("https-connect"), EgressDecisionError, 0)
+			}
+		}
+		if err != nil {
+			http.Error(w, err.Error(), egressErrorStatus(err))
+			return
+		}
 	} else if up, addr, err = p.Policy.DialPinned(r.Context(), host, port, p.proto("https-connect")); err != nil {
 		http.Error(w, err.Error(), egressErrorStatus(err))
 		return
@@ -226,6 +239,12 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 			DialContext:       p.Capture.dial,
 			DisableKeepAlives: true,
 		}
+	} else if p.Upstream != nil {
+		if addr, err = p.Policy.Check(r.Context(), host, port, p.proto("http")); err != nil {
+			http.Error(w, err.Error(), egressErrorStatus(err))
+			return
+		}
+		tr = &http.Transport{Proxy: http.ProxyURL(p.Upstream), DisableKeepAlives: true}
 	} else {
 		var up net.Conn
 		if up, addr, err = p.Policy.DialPinned(r.Context(), host, port, p.proto("http")); err != nil {
@@ -255,6 +274,31 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(resp.StatusCode)
 	n, _ := io.Copy(w, resp.Body)
 	p.Policy.logDecision(host, port, addr.String(), p.proto("http"), "allow", n)
+}
+
+func connectUpstream(ctx context.Context, proxyAddr, target string) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", proxyAddr)
+	if err != nil {
+		return nil, err
+	}
+	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+	if _, err := fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		conn.Close()
+		return nil, fmt.Errorf("upstream proxy answered CONNECT with %s", resp.Status)
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return conn, nil
 }
 
 // ServeSOCKS5 accepts RFC 1928 SOCKS5 TCP CONNECT connections on ln using the same Policy.

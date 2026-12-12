@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -61,6 +62,13 @@ func main() {
 		log.Fatalf("[egress-proxy] invalid deny policy: %v", err)
 	}
 	proxy := sandbox.NewEgressProxy(policy)
+	if raw := strings.TrimSpace(os.Getenv(sandbox.EnvUpstreamHTTPProxy)); raw != "" {
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "http" || u.Hostname() == "" || u.Port() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			log.Fatalf("[egress-proxy] invalid %s", sandbox.EnvUpstreamHTTPProxy)
+		}
+		proxy.Upstream = u
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -78,6 +86,7 @@ func main() {
 		}
 		proxy.Capture = &sandbox.CaptureChain{Upstream: upstream, DirectPort: directPort, Token: token}
 		direct := sandbox.NewEgressProxy(policy)
+		direct.Upstream = proxy.Upstream
 		direct.LogPrefix = "capture-"
 		directAddr := fmt.Sprintf(":%d", directPort)
 		go func() {
