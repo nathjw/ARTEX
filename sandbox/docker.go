@@ -1101,7 +1101,9 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	// that never turns capture on is not recreated. A new capture token (the
 	// panel restarted) recreates a chained proxy, which holds the old one.
 	sh := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
-	sh += "|upstream=" + b.cfg.UpstreamHTTPProxy
+	if b.cfg.UpstreamHTTPProxy != "" {
+		sh += "|upstream=" + b.cfg.UpstreamHTTPProxy
+	}
 	if tc.capture {
 		sh += "|capture=" + b.cfg.CaptureUpstream + "|" + b.cfg.CaptureNet + "|" + tc.captureToken
 	}
